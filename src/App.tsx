@@ -58,6 +58,16 @@ type PriceResult = {
   market_curve_as_of_date?: string | null;
 };
 type MarketCurve = { curve_id: string; as_of_date: string; currency: string; source: string; is_synthetic: boolean; points: { tenor_years: number; zero_rate_pct: number }[] };
+type CCILSnapshot = { as_of_date: string; currency: string; source: string; points: { tenor_years: number; zero_rate_pct: number }[] };
+type CCILComparison = {
+  currency: string; source: string; older_date: string; newer_date: string;
+  tenor_count: number; tenor_min_years: number; tenor_max_years: number;
+  summary: { up_count: number; unchanged_count: number; down_count: number; mean_change_bp: number; median_change_bp: number; min_change_bp: number; min_change_tenor_years: number; max_change_bp: number; max_change_tenor_years: number; direction: string };
+  reasoning: string;
+  points: { tenor_years: number; older_rate_pct: number; newer_rate_pct: number; change_bp: number }[];
+  snapshots: CCILSnapshot[];
+  data_note: string;
+};
 
 const today = () => {
   const now = new Date();
@@ -119,6 +129,34 @@ function SensitivityChart({ points, currentYield }: { points: PriceResult['sensi
   );
 }
 
+function CCILCurveChart({ comparison }: { comparison: CCILComparison }) {
+  const width = 760;
+  const height = 230;
+  const pad = { top: 18, right: 20, bottom: 34, left: 52 };
+  const rates = comparison.points.flatMap((point) => [point.older_rate_pct, point.newer_rate_pct]);
+  const minRate = Math.floor(Math.min(...rates) * 2) / 2;
+  const maxRate = Math.ceil(Math.max(...rates) * 2) / 2;
+  const span = Math.max(maxRate - minRate, 0.1);
+  const maxTenor = Math.max(comparison.tenor_max_years, 1);
+  const x = (tenor: number) => pad.left + tenor / maxTenor * (width - pad.left - pad.right);
+  const y = (rate: number) => pad.top + (maxRate - rate) / span * (height - pad.top - pad.bottom);
+  const olderPath = comparison.points.map((point, index) => `${index ? 'L' : 'M'} ${x(point.tenor_years).toFixed(1)} ${y(point.older_rate_pct).toFixed(1)}`).join(' ');
+  const newerPath = comparison.points.map((point, index) => `${index ? 'L' : 'M'} ${x(point.tenor_years).toFixed(1)} ${y(point.newer_rate_pct).toFixed(1)}`).join(' ');
+  return <div className="ccil-chart-wrap">
+    <div className="ccil-legend"><span><i className="older"/>{comparison.older_date}</span><span><i className="newer"/>{comparison.newer_date}</span><small>CCIL zero rate (%) by maturity</small></div>
+    <svg className="ccil-chart" viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`CCIL zero-rate curve comparison for ${comparison.older_date} and ${comparison.newer_date}`}>
+      {[0, 0.5, 1].map((fraction) => {
+        const lineY = pad.top + fraction * (height - pad.top - pad.bottom);
+        const value = maxRate - fraction * span;
+        return <g key={fraction}><line x1={pad.left} x2={width - pad.right} y1={lineY} y2={lineY} className="chart-grid"/><text x={pad.left - 8} y={lineY + 4} textAnchor="end" className="chart-label">{value.toFixed(1)}%</text></g>;
+      })}
+      {[0, maxTenor / 2, maxTenor].map((tenor) => <text key={tenor} x={x(tenor)} y={height - 8} textAnchor="middle" className="chart-label">{tenor.toFixed(0)}y</text>)}
+      <path d={olderPath} className="ccil-line ccil-line-older"/><path d={newerPath} className="ccil-line ccil-line-newer"/>
+      <text x={pad.left} y={11} className="chart-axis-title">ZERO RATE</text>
+    </svg>
+  </div>;
+}
+
 export default function App() {
   const [terms, setTerms] = useState<Terms>(initialTerms);
   const [examples, setExamples] = useState<Example[]>([]);
@@ -135,6 +173,9 @@ export default function App() {
   const [curveSource, setCurveSource] = useState('User supplied CSV');
   const [marketMessage, setMarketMessage] = useState('');
   const [marketBusy, setMarketBusy] = useState(false);
+  const [ccilComparison, setCcilComparison] = useState<CCILComparison | null>(null);
+  const [ccilBusy, setCcilBusy] = useState(false);
+  const [ccilMessage, setCcilMessage] = useState('');
   const [benchmark, setBenchmark] = useState<{ count: number; elapsed_ms: number; throughput_per_second: number } | null>(null);
   const [elasticity, setElasticity] = useState<{ elasticity: number; r_squared: number; observation_count: number } | null>(null);
   const [analysisMessage, setAnalysisMessage] = useState('');
@@ -253,6 +294,56 @@ export default function App() {
     } finally { setMarketBusy(false); }
   };
 
+  const analyzeCCILWorkbook = async (file?: File) => {
+    if (!file) return;
+    if (file.size > 2_000_000) { setCcilMessage('Choose an XLSX file no larger than 2 MB.'); return; }
+    setCcilBusy(true);
+    setCcilMessage('');
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      let binary = '';
+      for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+        binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+      }
+      const response = await fetch('/api/market-data/ccil/compare', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filename: file.name, data_base64: btoa(binary) }),
+      });
+      const data = await response.json() as { detail?: unknown } & Partial<CCILComparison>;
+      if (!response.ok) throw new Error(apiErrorMessage(data.detail));
+      setCcilComparison(data as CCILComparison);
+      setCcilMessage('Workbook analyzed in memory. No data was fetched from CCIL or saved by this action.');
+    } catch (cause) {
+      setCcilComparison(null);
+      setCcilMessage(cause instanceof Error ? cause.message : 'Could not analyze this CCIL workbook.');
+    } finally { setCcilBusy(false); }
+  };
+
+  const useCCILSnapshot = async (snapshot: CCILSnapshot) => {
+    setCcilBusy(true);
+    setCcilMessage('');
+    try {
+      const response = await fetch('/api/market-data/curves/import', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ as_of_date: snapshot.as_of_date, currency: snapshot.currency, source: snapshot.source, points: snapshot.points }),
+      });
+      const data = await response.json() as { detail?: unknown } & Partial<MarketCurve>;
+      if (!response.ok) throw new Error(apiErrorMessage(data.detail));
+      const imported = data as MarketCurve;
+      setCurves((current) => [...current.filter((curve) => curve.curve_id !== imported.curve_id), imported]);
+      setSelectedCurve(imported.curve_id);
+      setCurveAsOf(snapshot.as_of_date);
+      setCurveCurrency(snapshot.currency);
+      setCurveSource('CCIL ZCYC manual workbook');
+      const next = { ...terms, market_curve_id: imported.curve_id };
+      setTerms(next);
+      setMarketMessage(`Selected ${snapshot.as_of_date} CCIL ZCYC snapshot for curve pricing.`);
+      if (result) void fetchPrice(next);
+    } catch (cause) {
+      setCcilMessage(cause instanceof Error ? cause.message : 'Could not import this snapshot for pricing.');
+    } finally { setCcilBusy(false); }
+  };
+
   const applyCurve = (curveId: string) => {
     setSelectedCurve(curveId);
     const next = { ...terms, market_curve_id: curveId || undefined };
@@ -336,6 +427,25 @@ export default function App() {
           </div>
           <div className="market-foot"><span>CSV columns: <code>tenor_years,zero_rate_pct</code> · 2–200 unique positive tenors</span><span>{selectedCurve ? `Selected: ${curves.find((curve) => curve.curve_id === selectedCurve)?.source ?? 'curve'}` : 'Using entered flat yield'}</span></div>
           {marketMessage && <div className="inline-note" role="status">{marketMessage}</div>}
+        </section>
+
+        <section className="ccil-comparison-card card">
+          <div className="ccil-comparison-head"><div className="card-heading"><div className="heading-icon"><Waves size={17}/></div><div><div className="section-kicker">CCIL ZCYC / MANUAL SNAPSHOT COMPARISON</div><h2>Explain a day-to-day curve move</h2></div></div>
+            <label className="upload-button ccil-upload"><Upload size={15}/><span>{ccilBusy ? 'ANALYZING…' : 'UPLOAD CCIL XLSX'}</span><input type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" disabled={ccilBusy} onChange={(event) => { void analyzeCCILWorkbook(event.target.files?.[0]); event.currentTarget.value = ''; }}/></label>
+          </div>
+          <p className="ccil-intro">Upload a CCIL <code>ZeroRatesComparison.xlsx</code> downloaded manually. The app reads the two dated rate columns, compares their curve shape, and lets you price from either snapshot. This is a manual import, not a live feed or an automated CCIL connection.</p>
+          {ccilMessage && <div className="inline-note" role="status">{ccilMessage}</div>}
+          {ccilComparison && <>
+            <div className="ccil-kpis"><div><span>COMPARED TENORS</span><b>{ccilComparison.tenor_count}</b><small>{numberFormat(ccilComparison.tenor_min_years, 1)}–{numberFormat(ccilComparison.tenor_max_years, 1)} years</small></div><div><span>AVERAGE MOVE</span><b>{ccilComparison.summary.mean_change_bp > 0 ? '+' : ''}{numberFormat(ccilComparison.summary.mean_change_bp, 2)} bp</b><small>newer minus older date</small></div><div><span>UP / SAME / DOWN</span><b>{ccilComparison.summary.up_count} / {ccilComparison.summary.unchanged_count} / {ccilComparison.summary.down_count}</b><small>tenor points</small></div><div><span>MEDIAN MOVE</span><b>{ccilComparison.summary.median_change_bp > 0 ? '+' : ''}{numberFormat(ccilComparison.summary.median_change_bp, 2)} bp</b><small>basis points</small></div></div>
+            <CCILCurveChart comparison={ccilComparison}/>
+            <div className="ccil-reasoning"><b>What this comparison suggests</b><p>{ccilComparison.reasoning}</p></div>
+            <div className="ccil-table-scroll"><table className="ccil-tenor-table"><thead><tr><th>MATURITY</th><th>{ccilComparison.older_date}</th><th>{ccilComparison.newer_date}</th><th>MOVE (bp)</th></tr></thead><tbody>{[0.5, 1, 2, 5, 10, 20, 30, 50].map((tenor) => {
+              const point = ccilComparison.points.find((row) => Math.abs(row.tenor_years - tenor) < 1e-8);
+              return point ? <tr key={tenor}><td>{numberFormat(tenor, 1)}y</td><td>{percent(point.older_rate_pct)}</td><td>{percent(point.newer_rate_pct)}</td><td>{point.change_bp > 0 ? '+' : ''}{numberFormat(point.change_bp, 2)}</td></tr> : null;
+            })}</tbody></table></div>
+            <div className="ccil-actions"><span>Use one dated zero curve in the bond-pricing panel:</span>{ccilComparison.snapshots.map((snapshot) => <button className="secondary-button" key={snapshot.as_of_date} disabled={ccilBusy} onClick={() => void useCCILSnapshot(snapshot)}>USE {snapshot.as_of_date} CURVE</button>)}</div>
+            <div className="ccil-source-note">Source: CCIL ZCYC comparison workbook provided by the user. Rates are displayed as uploaded. CCIL says the downloaded curve file is for the download date; retain the source/as-of date. This app does not fetch CCIL or save the uploaded workbook. <a href="https://www.ccilindia.com/operational-aspects" target="_blank" rel="noreferrer">CCIL release notes</a></div>
+          </>}
         </section>
 
         <div className="content-grid">

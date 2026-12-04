@@ -95,6 +95,11 @@ class MarketCurveInput(BaseModel):
     points: list[CurvePointInput] = Field(min_length=2, max_length=200)
 
 
+class CCILWorkbookInput(BaseModel):
+    filename: str = Field(min_length=1, max_length=255)
+    data_base64: str = Field(min_length=1, max_length=2_800_000)
+
+
 class DemandPoint(BaseModel):
     price: float = Field(gt=0)
     quantity: float = Field(gt=0)

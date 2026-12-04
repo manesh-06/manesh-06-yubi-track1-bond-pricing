@@ -2,8 +2,8 @@
 
 **Candidate Name:** Manesh Ram
 **Institution & Roll Identifier:** College of Engineering, Anna University | 2023103037
-**GitHub Repository Link:** [Enter repository URL]
-**Target Commit Hash:** 0b2d7ffd577e81f2550dfc94182e210a4c18c967
+**GitHub Repository Link:** https://github.com/manesh-06/manesh-06-yubi-track1-bond-pricing
+**Target Commit Hash:** UPDATE AFTER COPYING THIS ZIP AND PUSHING THE FINAL COMMIT (`git rev-parse HEAD`)
 
 ## 1. Problem Definition
 
@@ -11,13 +11,13 @@ The task is to calculate deterministic bond values from market and contractual i
 
 ## 2. Solution Approach with use case
 
-A user enters fixed-rate bond terms and either a flat yield or selects an imported zero curve. The engine builds the future coupon schedule, computes coupon and principal cash flows, accrues interest, discounts each flow, and returns clean/dirty price and sensitivities. Short first/final stubs can be entered explicitly. Separate controls import curve snapshots, batch-price bonds, time a bounded benchmark, or estimate price-demand elasticity from observations.
+A user enters fixed-rate bond terms and either a flat yield or selects an imported zero curve. The engine builds the future coupon schedule, computes coupon and principal cash flows, accrues interest, discounts each flow, and returns clean/dirty price and sensitivities. Short first/final stubs can be entered explicitly. Separate controls import curve snapshots, compare two dated CCIL ZCYC snapshots from a manually uploaded workbook, batch-price bonds, time a bounded benchmark, or estimate price-demand elasticity from observations. The CCIL comparison reports observed changes and ordinary all-else-equal discounting implications; it makes no causal or forecast claim and does not automatically fetch market data.
 
 The trade-off is deterministic, transparent cash-flow math over opaque predictive modeling. It is reproducible for the supported fixed-rate scope. Imported/demo curves and bundled examples are not live market data; elasticity is empirically useful only when the user supplies appropriate observations.
 
 ## 3. User Interface Design
 
-A React/TypeScript workbench exposes bond terms, optional stub dates, curve selection/import, output summaries, cash-flow rows, sensitivity, batch/benchmark tools, and an elasticity demonstration. Synthetic inputs are labeled as synthetic.
+A React/TypeScript workbench exposes bond terms, optional stub dates, curve selection/import, output summaries, cash-flow rows, sensitivity, batch/benchmark tools, an elasticity demonstration, and manual CCIL workbook comparison. Synthetic inputs are labeled as synthetic.
 
 ## 4. System Architecture & Technical Approach
 
@@ -25,7 +25,7 @@ The frontend is React 19 and TypeScript, built with Vite. FastAPI/Pydantic valid
 
 ## 5. Invariants, Concurrency & Edge Conditions
 
-The implementation validates positive face value and valid dates/yields, excludes a coupon payment on the valuation date from future flows, preserves clean/dirty reconciliation, and labels stub flows. The automated suite covers day-count and leap-year cases, month-end anchoring, pricing identities/direction, stub reference periods and validation, curve interpolation, and elasticity. The current service is a single-process prototype; no production latency SLA is claimed.
+The implementation validates positive face value and valid dates/yields, excludes a coupon payment on the valuation date from future flows, preserves clean/dirty reconciliation, and labels stub flows. The 29-test automated suite covers day-count and leap-year cases, month-end anchoring, pricing identities/direction, stub reference periods and validation, curve interpolation, CCIL workbook parsing/date ordering, and elasticity. The production frontend build also passes. The current service is a single-process prototype; no production latency SLA is claimed.
 
 ## 6. Empirical Benchmarks & Performance Metrics
 

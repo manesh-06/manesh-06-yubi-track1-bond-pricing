@@ -2,12 +2,16 @@
 import unittest
 from datetime import date
 from decimal import Decimal
+from io import BytesIO
 from pathlib import Path
 import sys
+
+from openpyxl import Workbook
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from backend.app.elasticity import estimate_price_elasticity
+from backend.app.ccil_workbook import WorkbookFormatError, compare_ccil_workbook
 from backend.app.market_data import CurvePoint, import_curve
 from backend.app.pricing import price_bond
 from backend.app.schemas import BondTerms
@@ -50,6 +54,61 @@ class MarketCurveTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             import_curve(as_of_date=date(2026, 1, 1), currency="USD", source="bad",
                          points=[CurvePoint(1.0, 3.0), CurvePoint(1.0, 4.0)])
+
+
+class CCILWorkbookTests(unittest.TestCase):
+    @staticmethod
+    def workbook_bytes(headers=("Maturity", "04/12/2026", "03/12/2026")) -> bytes:
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.append(headers)
+        sheet.append([0.0, 5.52, 5.52])
+        sheet.append([0.5, 5.89, 5.88])
+        sheet.append([1.0, 6.18, 6.16])
+        sheet.append([2.0, 6.58, 6.55])
+        stream = BytesIO()
+        workbook.save(stream)
+        return stream.getvalue()
+
+    def test_normalizes_dates_and_interprets_rates_as_percentage_points(self) -> None:
+        result = compare_ccil_workbook(self.workbook_bytes(), "ZeroRatesComparison.xlsx")
+        self.assertEqual(result["older_date"], "2026-12-03")
+        self.assertEqual(result["newer_date"], "2026-12-04")
+        self.assertEqual(result["tenor_count"], 4)
+        self.assertEqual(result["summary"]["up_count"], 3)
+        self.assertEqual(result["summary"]["unchanged_count"], 1)
+        self.assertEqual(result["summary"]["down_count"], 0)
+        self.assertEqual(result["summary"]["mean_change_bp"], 1.5)
+        self.assertEqual(result["points"][2]["change_bp"], 2.0)
+        self.assertEqual(result["snapshots"][0]["points"][0]["tenor_years"], 0.5)
+        self.assertEqual(result["currency"], "INR")
+        self.assertIn("not what caused them", result["reasoning"])
+
+    def test_supports_oldest_date_in_first_column(self) -> None:
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.append(("Maturity", "03/12/2026", "04/12/2026"))
+        sheet.append([0.0, 5.52, 5.52])
+        sheet.append([0.5, 5.88, 5.89])
+        sheet.append([1.0, 6.16, 6.18])
+        sheet.append([2.0, 6.55, 6.58])
+        stream = BytesIO()
+        workbook.save(stream)
+        data = stream.getvalue()
+        result = compare_ccil_workbook(data, "comparison.xlsx")
+        self.assertEqual(result["older_date"], "2026-12-03")
+        self.assertEqual(result["newer_date"], "2026-12-04")
+        self.assertEqual(result["summary"]["mean_change_bp"], 1.5)
+
+    def test_rejects_non_ccil_layout_and_non_xlsx(self) -> None:
+        with self.assertRaises(WorkbookFormatError):
+            compare_ccil_workbook(b"not-xlsx", "rates.csv")
+        workbook = Workbook()
+        workbook.active.append(["Tenor", "rate one", "rate two"])
+        stream = BytesIO()
+        workbook.save(stream)
+        with self.assertRaises(WorkbookFormatError):
+            compare_ccil_workbook(stream.getvalue(), "comparison.xlsx")
 
 
 class ElasticityTests(unittest.TestCase):

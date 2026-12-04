@@ -2,14 +2,17 @@
 from datetime import date
 from pathlib import Path
 from time import perf_counter
+import base64
+import binascii
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.staticfiles import StaticFiles
 
+from .ccil_workbook import WorkbookFormatError, compare_ccil_workbook
 from .elasticity import estimate_price_elasticity
 from .market_data import CurvePoint, get_curve, import_curve, list_curves
 from .pricing import price_bond, synthetic_examples
-from .schemas import (BatchPriceRequest, BondTerms, ElasticityRequest, MarketCurveInput,
+from .schemas import (BatchPriceRequest, BondTerms, CCILWorkbookInput, ElasticityRequest, MarketCurveInput,
                       PriceResponse, SyntheticExample)
 
 app = FastAPI(
@@ -59,6 +62,18 @@ def import_market_curve(payload: MarketCurveInput) -> dict[str, object]:
         return curve.to_dict()
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/api/market-data/ccil/compare")
+def compare_ccil_snapshot_workbook(payload: CCILWorkbookInput) -> dict[str, object]:
+    """Analyze a manually supplied CCIL ZCYC Excel comparison; never fetch or persist it."""
+    try:
+        workbook_bytes = base64.b64decode(payload.data_base64, validate=True)
+        if len(workbook_bytes) > 2_000_000:
+            raise WorkbookFormatError("Workbook must be no larger than 2 MB.")
+        return compare_ccil_workbook(workbook_bytes, payload.filename)
+    except (binascii.Error, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc) or "Invalid uploaded workbook.") from exc
 
 
 @app.post("/api/price/batch")
